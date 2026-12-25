@@ -44,6 +44,7 @@ export function helpText(config: BotConfig, platform: "telegram" | "discord", na
       ? `${slash}animate <motion> — reply to an image to turn it into a video (${names.animate}). Or tap "Animate" under any image the bot made.`
       : `Tap "Animate" under any image the bot made to turn it into a video (${names.animate}).` +
         (config.allowPhotoUploads ? ` Or use ${slash}animate with your own image.` : ""),
+    ...(platform === "telegram" && config.allowPhotoUploads ? [`${slash}merge <how> — send two photos first, then combine them into one image`] : []),
     `${slash}talk <message> — talk to ${names.character}` + (platform === "telegram" && config.privateChat ? " (in a private chat, just type)" : ""),
     `${slash}persona — choose a character · ${slash}newchat — start the conversation over`,
     `${slash}models — choose models · ${slash}spend — what you have spent today`,

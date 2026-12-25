@@ -50,7 +50,7 @@ export async function startMedia(
   prompt: string,
   idempotencyKey: string,
   surface: MediaSurface,
-  imageUrl?: string,
+  imageUrl?: string | string[],
 ): Promise<void> {
   // A double tap or a re-delivered update reuses the same key; one run per key is enough.
   if (!core.claimKey(idempotencyKey)) {

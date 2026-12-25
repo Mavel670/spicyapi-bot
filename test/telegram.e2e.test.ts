@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BotCore } from "../src/core/bot-core.js";
+import { BotCore, MERGE_MODEL } from "../src/core/bot-core.js";
 import { MemoryStore } from "../src/core/store.js";
 import { startTelegram, type TelegramHandle } from "../src/telegram/bot.js";
 import { I2V_SCHEMA, fakeSpicy, model, NOW, quote, task, testConfig } from "./fakes.js";
@@ -101,11 +101,11 @@ afterEach(async () => {
   telegram = undefined;
 });
 
-async function start(env: Record<string, string> = {}) {
+async function start(env: Record<string, string> = {}, extra: ReturnType<typeof model>[] = []) {
   telegram = new FakeTelegram();
   const apiRoot = await telegram.listen();
   const animateModel = model({ model: "example/video/image-to-video", displayName: "Example Video", modality: "video", tasks: ["image-to-video"], inputSchema: I2V_SCHEMA });
-  const spicy = fakeSpicy([model(), animateModel]);
+  const spicy = fakeSpicy([model(), animateModel, ...extra]);
   const core = new BotCore(testConfig({ DEFAULT_IMAGE_MODEL: model().model, DEFAULT_ANIMATE_MODEL: animateModel.model, REQUIRE_CONSENT: "false", ...env }), {
     spicy,
     store: new MemoryStore(),
@@ -253,5 +253,24 @@ describe("saved pictures", () => {
     expect(telegram!.method("sendPhoto")).toHaveLength(1);
     expect(telegram!.method("getFile")).toHaveLength(1);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("merging two photos", () => {
+  const photo = (id: string) => ({ photo: [{ file_id: id, file_unique_id: id, width: 1, height: 1 }] });
+
+  it("asks for two photos, then sends both to the filtered edit model", async () => {
+    const merge = model({ model: MERGE_MODEL, displayName: "Merge", tasks: ["image-to-image"] });
+    const { spicy } = await start({ ALLOW_PHOTO_UPLOADS: "true" }, [merge]);
+    const sent = () => telegram!.method("sendMessage").map((call) => String(call.body.text));
+
+    telegram!.push(message(OWNER, "", undefined, photo("one")));
+    telegram!.push(message(OWNER, "/merge together"));
+    await vi.waitFor(() => expect(sent().join()).toContain("Send two photos"));
+    telegram!.push(message(OWNER, "", undefined, photo("two")));
+    telegram!.push(message(OWNER, "/merge together"));
+    await vi.waitFor(() => expect(spicy.quoteTask).toHaveBeenCalled());
+    expect(spicy.quoteTask).toHaveBeenCalledWith({ model: MERGE_MODEL, input: { prompt: "together", image_urls: [expect.any(String), expect.any(String)] } });
+    expect(telegram!.method("getFile").map((call) => call.body.file_id)).toEqual(["one", "two"]);
   });
 });

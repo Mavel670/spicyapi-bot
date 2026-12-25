@@ -19,6 +19,12 @@ import { spendSummary } from "./messages.js";
 import { formatUsd, parseUsd } from "./money.js";
 import { JsonFileStore, type MediaKind, type ModelKind, type StateStore } from "./store.js";
 
+/**
+ * The model that combines uploaded pictures. Fixed to one that filters content: merging photos of
+ * real people with an unfiltered model is an easy way to fake intimate pictures of them.
+ */
+export const MERGE_MODEL = "google/nano-banana-2.1/edit";
+
 export const DEFAULT_MOTION = "Subtle, natural motion with a slow camera push-in.";
 
 /** The SpicyAPI calls the bot makes; `SpicyClient` implements all of them. */
@@ -152,9 +158,11 @@ export class BotCore {
     kind: MediaKind,
     prompt: string,
     idempotencyKey: string,
-    imageUrl?: string,
+    /** One address to animate, or several pictures to merge into one image. */
+    imageUrl?: string | string[],
   ): Promise<{ prepared: PreparedMedia; modelName: string }> {
-    const model = this.modelFor(caller.user, kind);
+    const merge = Array.isArray(imageUrl);
+    const model = merge ? MERGE_MODEL : this.modelFor(caller.user, kind);
     if (!this.catalog.isAllowed(model)) {
       throw new InputError(`${model} is not allowed on this bot (ALLOWED_MODELS). Pick another model with /models.`);
     }
@@ -162,7 +170,7 @@ export class BotCore {
     if (!details.enabled || !details.available) {
       throw new InputError(`${details.displayName} is not available right now. Pick another ${KIND_LABEL[kind].toLowerCase()} model with /models.`);
     }
-    const input = buildMediaInput(kind, details.inputSchema, {
+    const input = merge ? { prompt: prompt.trim(), image_urls: imageUrl } : buildMediaInput(kind, details.inputSchema, {
       prompt,
       ...(imageUrl ? { imageUrl } : {}),
       videoSeconds: this.config.videoSeconds,

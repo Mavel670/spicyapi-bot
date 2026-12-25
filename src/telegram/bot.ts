@@ -198,7 +198,7 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
     return idempotencyKey(["tg", botId, ctx.chat!.id, ctx.msg!.message_id, action]);
   }
 
-  function media(ctx: Context, caller: Caller, kind: MediaKind, prompt: string, imageUrl?: string): void {
+  function media(ctx: Context, caller: Caller, kind: MediaKind, prompt: string, imageUrl?: string | string[]): void {
     const chatId = ctx.chat!.id;
     const replyTo = ctx.msg?.message_id;
     detach(startMedia(core, caller, kind, prompt, mediaKey(ctx, kind), mediaSurface(ctx, chatId, replyTo), imageUrl));
@@ -267,6 +267,35 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
     });
   }
 
+  // ---- merging two pictures -------------------------------------------------------------------
+
+  /** The last two pictures each person sent in each chat, oldest first. Memory only. */
+  const recent = new Map<string, { message: Message; at: number }[]>();
+  const recentKey = (ctx: Context) => `${ctx.chat!.id}:${ctx.from!.id}`;
+
+  function remember(ctx: Context): void {
+    if (!config.allowPhotoUploads || !ctx.from || !ctx.msg) return;
+    if (!decideAccess(config.access, { platform: "telegram", userId: ctx.from.id, chat: chatContext(ctx) }).allowed) return;
+    recent.set(recentKey(ctx), [...(recent.get(recentKey(ctx)) ?? []), { message: ctx.msg, at: Date.now() }].slice(-2));
+  }
+
+  bot.command("merge", async (ctx) => {
+    const caller = await admit(ctx);
+    if (!caller) return;
+    if (!config.allowPhotoUploads) return void (await reply(ctx, "Uploading photos is turned off on this bot."));
+    const pictures = (recent.get(recentKey(ctx)) ?? []).filter((item) => Date.now() - item.at < 60 * 60_000);
+    if (pictures.length < 2 || !ctx.match.trim()) {
+      return void (await reply(ctx, "Send two photos, then: /merge <how to combine them>. The first photo is image 1, the second is image 2."));
+    }
+    try {
+      const urls: string[] = [];
+      for (const item of pictures) urls.push(await uploadFromMessage(item.message));
+      media(ctx, caller, "image", ctx.match, urls);
+    } catch (error) {
+      await reply(ctx, describeError(error));
+    }
+  });
+
   // ---- commands -------------------------------------------------------------------------------
 
   const names = async (caller: Caller) => {
@@ -303,6 +332,7 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
   bot.on("message:photo", async (ctx, next) => {
     const caption = ctx.msg.caption ?? "";
     const match = /^\/animate(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(caption.trim());
+    remember(ctx);
     if (match) await animateFromReply(ctx, match[1] ?? "", ctx.msg);
     if (keeper(ctx) && ctx.chat.type === "private") await keepSent(ctx);
     else if (!match) await next();
@@ -310,7 +340,9 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
 
   // Pictures sent as files keep their full quality.
   bot.on("message:document", async (ctx, next) => {
-    if (!ctx.msg.document.mime_type?.startsWith("image/") || !keeper(ctx) || ctx.chat.type !== "private") return next();
+    if (!ctx.msg.document.mime_type?.startsWith("image/")) return next();
+    remember(ctx);
+    if (!keeper(ctx) || ctx.chat.type !== "private") return next();
     await keepSent(ctx);
   });
 
@@ -615,7 +647,8 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
   });
 
   const saved = pictures ? [{ command: "saved", description: "Show your saved pictures" }] : [];
-  await bot.api.setMyCommands([...Object.values(COMMANDS).map(({ name, description }) => ({ command: name, description })), ...saved]);
+  const merge = config.allowPhotoUploads ? [{ command: "merge", description: "Combine the last two photos you sent" }] : [];
+  await bot.api.setMyCommands([...Object.values(COMMANDS).map(({ name, description }) => ({ command: name, description })), ...merge, ...saved]);
 
   // Long polling: no public address, no webhook secret, no TLS to set up.
   let stopping = false;
