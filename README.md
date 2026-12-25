@@ -104,6 +104,7 @@ channel or server → Copy ID.
 |---|---|
 | `/pic <prompt>` | Generate an image |
 | `/vid <prompt>` | Generate a video from text |
+| `/merge <how>` | Combine the last two photos you sent into one image (Telegram, needs `ALLOW_PHOTO_UPLOADS=true`; uses a content-filtered model) |
 | `/animate <motion>` | Reply to an image to turn it into a video. Images the bot made always work; your own photos only if the operator set `ALLOW_PHOTO_UPLOADS=true` |
 | **Animate** button | Under every generated image: animates it, reusing its prompt |
 | `/talk <message>` | Talk to the current character (in a private chat you can simply type) |
