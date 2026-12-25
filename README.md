@@ -71,6 +71,8 @@ To update later: `git pull && docker compose up -d --build`.
    (plus any other setting from `.env.example`).
 4. Right-click the service → **Attach volume**, mount path `/data`. Without a volume, every redeploy
    forgets today's spending and everyone's settings.
+   Also add the variable `RAILWAY_RUN_UID=0`: Railway mounts volumes as root, and the image runs as
+   the `node` user, which cannot write there.
 5. Deploy. The logs should show `Telegram bot @yourbot is running`.
 
 Keep the service at **one replica**: two copies polling the same Telegram token fight over updates.
