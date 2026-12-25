@@ -2,6 +2,7 @@ import { autoRetry } from "@grammyjs/auto-retry";
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from "grammy";
 import type { Message } from "grammy/types";
 import type { TaskOutputAsset } from "@spicyapi/sdk";
+import { join } from "node:path";
 import { decideAccess, userKey, type ChatContext } from "../core/access.js";
 import type { BotCore, Caller } from "../core/bot-core.js";
 import { KIND_LABEL, priceLabel } from "../core/catalog.js";
@@ -11,6 +12,7 @@ import { COMMANDS, RULES_TEXT, helpText } from "../core/help.js";
 import { idempotencyKey } from "../core/idempotency.js";
 import { InputError } from "../core/inputs.js";
 import { describeError } from "../core/messages.js";
+import { PictureStore } from "../core/pictures.js";
 import type { MediaKind, ModelKind } from "../core/store.js";
 
 const TEXT_LIMIT = 4096;
@@ -20,6 +22,7 @@ const URL_LIMIT = { photo: 5 * MB, other: 20 * MB };
 const UPLOAD_LIMIT = { photo: 10 * MB, other: 50 * MB };
 const PAGE_SIZE = 8;
 const MODEL_KINDS: ModelKind[] = ["image", "video", "animate", "chat"];
+const SAVED_PAGE = 5;
 
 export interface TelegramHandle {
   stop(): Promise<void>;
@@ -37,6 +40,7 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 60 }));
   await bot.init();
   const botId = bot.botInfo.id;
+  const pictures = config.savePictures ? new PictureStore(join(config.dataDir, "pictures")) : undefined;
 
   // ---- access ---------------------------------------------------------------------------------
 
@@ -119,6 +123,7 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
       },
       async deliver(asset, caption, buttons) {
         await sendAsset(chatId, asset, caption, keyboardOf(buttons), spoiler(ctx), replyTo);
+        if (asset.mime?.startsWith("image/")) detach(keepResult(ctx, asset.url!, asset.mime));
       },
       async done() {
         if (statusId !== undefined) await bot.api.deleteMessage(chatId, statusId).catch(() => {});
@@ -199,6 +204,69 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
     detach(startMedia(core, caller, kind, prompt, mediaKey(ctx, kind), mediaSurface(ctx, chatId, replyTo), imageUrl));
   }
 
+  // ---- saved pictures -------------------------------------------------------------------------
+
+  /** The key pictures are kept under, or undefined when this person's pictures are not saved (only the owner's are). */
+  function keeper(ctx: Context): string | undefined {
+    if (!pictures || !ctx.from) return undefined;
+    const decision = decideAccess(config.access, { platform: "telegram", userId: ctx.from.id, chat: chatContext(ctx) });
+    return decision.allowed && decision.owner ? userKey("telegram", ctx.from.id) : undefined;
+  }
+
+  async function keepResult(ctx: Context, url: string, mime: string): Promise<void> {
+    const user = keeper(ctx);
+    if (!user) return;
+    const { bytes } = await fetchBytes(url, UPLOAD_LIMIT.other);
+    if (pictures!.save(user, bytes, mime) === "full") await reply(ctx, "Picture storage is full, so no copy was saved. Delete some with /saved.");
+  }
+
+  /** Saves a picture the owner sent in private and says what happened. */
+  async function keepSent(ctx: Context): Promise<void> {
+    const user = ctx.chat?.type === "private" ? keeper(ctx) : undefined;
+    if (!user || !ctx.msg || !(await admit(ctx))) return;
+    try {
+      const { bytes, contentType } = await downloadImage(ctx.msg);
+      const result = pictures!.save(user, bytes, contentType);
+      await reply(
+        ctx,
+        {
+          saved: "Saved. See your pictures with /saved.",
+          duplicate: "That picture is already saved.",
+          full: "Picture storage is full. Delete some with /saved.",
+          unsupported: "Only JPEG, PNG and WebP pictures can be saved.",
+        }[result],
+      );
+    } catch (error) {
+      await reply(ctx, describeError(error));
+    }
+  }
+
+  async function sendSaved(ctx: Context, page: number): Promise<void> {
+    const user = keeper(ctx);
+    if (!user || ctx.chat?.type !== "private") return void (await reply(ctx, "Saved pictures are only shown to the owner, in a private chat."));
+    const names = pictures!.list(user);
+    if (names.length === 0) return void (await reply(ctx, "No saved pictures yet. Send me one."));
+    const pages = Math.ceil(names.length / SAVED_PAGE);
+    const current = Math.min(Math.max(1, page), pages);
+    for (const name of names.slice((current - 1) * SAVED_PAGE, current * SAVED_PAGE)) {
+      const bytes = pictures!.read(user, name);
+      if (!bytes) continue;
+      const extra = { reply_markup: new InlineKeyboard().text("Delete", `rm:${name}`) };
+      // Telegram refuses some images as photos (size, shape); a file always goes through.
+      await bot.api
+        .sendPhoto(ctx.chat.id, new InputFile(bytes, name), extra)
+        .catch(() => bot.api.sendDocument(ctx.chat!.id, new InputFile(bytes, name), extra));
+    }
+    await reply(ctx, `${names.length} saved, page ${current} of ${pages}.${current < pages ? ` Older: /saved ${current + 1}` : ""}`);
+  }
+
+  if (pictures) {
+    bot.command("saved", async (ctx) => {
+      if (!(await admit(ctx))) return;
+      await sendSaved(ctx, Number(ctx.match.trim()) || 1);
+    });
+  }
+
   // ---- commands -------------------------------------------------------------------------------
 
   const names = async (caller: Caller) => {
@@ -235,8 +303,15 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
   bot.on("message:photo", async (ctx, next) => {
     const caption = ctx.msg.caption ?? "";
     const match = /^\/animate(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(caption.trim());
-    if (!match) return next();
-    await animateFromReply(ctx, match[1] ?? "", ctx.msg);
+    if (match) await animateFromReply(ctx, match[1] ?? "", ctx.msg);
+    if (keeper(ctx) && ctx.chat.type === "private") await keepSent(ctx);
+    else if (!match) await next();
+  });
+
+  // Pictures sent as files keep their full quality.
+  bot.on("message:document", async (ctx, next) => {
+    if (!ctx.msg.document.mime_type?.startsWith("image/") || !keeper(ctx) || ctx.chat.type !== "private") return next();
+    await keepSent(ctx);
   });
 
   async function animateFromReply(ctx: Context, motion: string, target: Message | undefined): Promise<void> {
@@ -280,6 +355,11 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
    * are downloaded here and uploaded to SpicyAPI storage instead.
    */
   async function uploadFromMessage(message: Message): Promise<string> {
+    const { bytes, contentType } = await downloadImage(message);
+    return core.uploadImage(bytes, contentType);
+  }
+
+  async function downloadImage(message: Message): Promise<{ bytes: Uint8Array; contentType: string }> {
     const photo = message.photo?.at(-1);
     const document = message.document?.mime_type?.startsWith("image/") ? message.document : undefined;
     const fileId = photo?.file_id ?? document?.file_id;
@@ -290,7 +370,7 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
     if (!file.file_path) throw new InputError("Telegram did not return that file. Send it again.");
     const { bytes, contentType } = await fetchBytes(`${apiRoot}/file/bot${token}/${file.file_path}`, 10 * MB);
     const type = document?.mime_type ?? (contentType.startsWith("image/") ? contentType : "image/jpeg");
-    return core.uploadImage(bytes, type);
+    return { bytes, contentType: type };
   }
 
   bot.command(COMMANDS.talk.name, async (ctx) => {
@@ -477,6 +557,14 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
       return;
     }
 
+    if (data.startsWith("rm:")) {
+      const user = keeper(ctx);
+      const removed = user ? pictures!.remove(user, data.slice(3)) : false;
+      await ctx.answerCallbackQuery({ text: removed ? "Deleted." : "That picture is already gone." });
+      if (removed) await ctx.deleteMessage().catch(() => {});
+      return;
+    }
+
     if (data.startsWith("ps:")) {
       const caller = await admit(ctx, { needsConsent: false });
       if (!caller) return;
@@ -526,7 +614,8 @@ export async function startTelegram(core: BotCore, token: string, options: Teleg
     core.log(`telegram update ${error.ctx.update.update_id} failed: ${error.error instanceof Error ? error.error.message : String(error.error)}`);
   });
 
-  await bot.api.setMyCommands(Object.values(COMMANDS).map(({ name, description }) => ({ command: name, description })));
+  const saved = pictures ? [{ command: "saved", description: "Show your saved pictures" }] : [];
+  await bot.api.setMyCommands([...Object.values(COMMANDS).map(({ name, description }) => ({ command: name, description })), ...saved]);
 
   // Long polling: no public address, no webhook secret, no TLS to set up.
   let stopping = false;

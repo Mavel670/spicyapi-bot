@@ -12,7 +12,8 @@ export interface UserPrefs {
 
 /**
  * Everything the bot keeps on disk. Deliberately small: spend totals, per-person settings and
- * who accepted the usage rules. No prompts, chat history or media are ever written here.
+ * who accepted the usage rules. No prompts, chat history or media are ever written here
+ * (saved pictures, when turned on, live in their own folder; see pictures.ts).
  */
 export interface BotState {
   version: 1;
