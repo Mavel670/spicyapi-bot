@@ -18,6 +18,5 @@ COPY package.json ./
 COPY characters ./characters
 # The spend ledger lives here; keep it on a volume so restarts remember today's spending.
 RUN mkdir -p /data && chown node:node /data
-VOLUME ["/data"]
 USER node
 CMD ["node", "dist/src/index.js"]
