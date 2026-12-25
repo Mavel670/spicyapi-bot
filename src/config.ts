@@ -28,6 +28,8 @@ export interface BotConfig {
   retentionSeconds: number | undefined;
   dataDir: string;
   allowPhotoUploads: boolean;
+  /** Keep a copy of the owner's pictures under DATA_DIR. */
+  savePictures: boolean;
   spoilerMedia: SpoilerMode;
   progressIntervalMs: number;
   requireConsent: boolean;
@@ -151,6 +153,7 @@ export function loadConfig(env: Env): { config: BotConfig; warnings: string[] } 
     retentionSeconds,
     dataDir: get("DATA_DIR") ?? "./data",
     allowPhotoUploads: flag("ALLOW_PHOTO_UPLOADS", false),
+    savePictures: flag("SAVE_PICTURES", false),
     spoilerMedia: spoilerRaw as SpoilerMode,
     progressIntervalMs: integer("PROGRESS_INTERVAL_SECONDS", 6, 3, 30) * 1000,
     requireConsent: flag("REQUIRE_CONSENT", true),

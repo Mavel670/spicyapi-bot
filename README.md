@@ -152,6 +152,7 @@ the SpicyAPI console is the limit that can never be lost.
 - **What is stored.** `state.json` holds daily spend totals, each person's model and character
   choice, and who accepted the rules. Chat history is kept in memory only, forgotten on restart, after
   a day of inactivity, or with `/newchat`. Logs contain task IDs and amounts, never prompts or media.
+  With `SAVE_PICTURES=true`, copies of the owner's pictures are also kept in `DATA_DIR/pictures` until deleted.
   Set `RETENTION_SECONDS` to have SpicyAPI delete results and prompts sooner than your account default.
 - **Reports.** `/report` forwards a message to the owner. Content that breaks SpicyAPI's rules can also
   be reported at [spicyapi.ai/abuse](https://spicyapi.ai/abuse).
@@ -214,6 +215,7 @@ Every setting is an environment variable; `.env.example` explains each one. The 
 | `DEFAULT_CHAT_MODEL` | `deepseek/v4.1-flash/chat` | Any chat model in the catalogue |
 | `VIDEO_SECONDS` / `VIDEO_RESOLUTION` | `5` / `480p` | Snapped to what each model allows |
 | `ALLOW_PHOTO_UPLOADS` | `false` | Animate photos people upload |
+| `SAVE_PICTURES` | `false` | Keep a copy of the owner's pictures (sent in private, or generated) on the data volume, up to 400 MB; `/saved` shows them (Telegram) |
 | `DATA_DIR` | `./data` (`/data` in Docker) | Where `state.json` lives |
 
 Prices are from the public catalogue at the time of writing; the bot always shows the live quote.

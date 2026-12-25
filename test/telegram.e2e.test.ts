@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -63,6 +66,7 @@ class FakeTelegram {
       return batch;
     }
     this.calls.push({ method, body });
+    if (method === "getFile") return { file_id: body.file_id, file_path: "photos/a.jpg" };
     if (method === "getMe") return { id: BOT_ID, is_bot: true, first_name: "Spicy", username: "spicy_test_bot", can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false };
     if (method.startsWith("send")) {
       const chatId = Number(body.chat_id);
@@ -230,5 +234,24 @@ describe("Telegram bot against a fake Bot API", () => {
       },
       { timeout: 5000 },
     );
+  });
+});
+
+describe("saved pictures", () => {
+  const photo = { photo: [{ file_id: "f1", file_unique_id: "u1", width: 1, height: 1 }] };
+
+  it("keeps a copy of the owner's photo and sends it back on /saved, and ignores strangers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "saved-"));
+    await start({ SAVE_PICTURES: "true", DATA_DIR: dir });
+    const sent = () => telegram!.method("sendMessage").map((call) => String(call.body.text));
+
+    telegram!.push(message(STRANGER, "", undefined, photo));
+    telegram!.push(message(OWNER, "", undefined, photo));
+    await vi.waitFor(() => expect(sent()).toContain("Saved. See your pictures with /saved."));
+    telegram!.push(message(OWNER, "/saved"));
+    await vi.waitFor(() => expect(sent()).toContain("1 saved, page 1 of 1."));
+    expect(telegram!.method("sendPhoto")).toHaveLength(1);
+    expect(telegram!.method("getFile")).toHaveLength(1);
+    rmSync(dir, { recursive: true, force: true });
   });
 });
